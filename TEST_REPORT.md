@@ -10,16 +10,18 @@
   - GPU 1：NVIDIA GeForce RTX 3060 Laptop GPU (6 GB VRAM, 驱动 `546.30`, 支持最高 CUDA `12.3`)
   - GPU 2：Intel(R) Iris(R) Xe Graphics (DirectML)
   - 摄像头：Integrated Camera (`OK`)
-- **CI 测试机**：GitHub Actions `windows-latest` & `macos-15` (ARM64) — 待推送后实测验证。
+- **CI 测试机**：GitHub Actions `windows-latest` & `macos-15` (Apple Silicon ARM64) — 已实际执行通过（CI Run `49756341846`、Release Run `49756693603`）。
 - **待真实设备验证环境**：Windows 10 64-bit、AMD 独立显卡、物理 macOS Apple Silicon (M 系列真机)、2 小时连续烤机稳定性测试。
 
 ## 2. 自动化测试与代码静态检查结果
 - **静态检查 (`ruff check .`)**：
   - `.venv-dml` 执行通过，`All checks passed!` (0 errors)。
 - **全量单元测试 (`pytest tests/ -v`)**：
-  - `.venv-dml` (Python 3.12.10 + `onnxruntime-directml==1.24.4` + `insightface==2.1`)：**46 passed, 2 subtests passed in 22.69s**。
-  - `.venv-cuda` (Python 3.12.10 + `onnxruntime-gpu==1.23.2` + CUDA 12 + `insightface==2.1`)：**46 passed, 2 subtests passed in 28.52s**。
-  - 覆盖：上游全部 39 项核心回归测试 + 7 项 AIzb 新增测试（品牌元数据、默认简体中文与切换英文、配置持久化/损坏备份恢复/重置默认、硬件探针降级、模型缺失/损坏/SHA-256/离线导入、性能预设与中文水印、UI 模式切换与状态保留）。
+  - `.venv-dml`（最新提交 `6d237dd`，Python 3.12.10 + `onnxruntime-directml==1.24.4` + `insightface==2.1`）：**48 passed, 2 subtests passed in 18.66s**。
+  - GitHub Actions `windows-latest`（Run `49756341846` & `49756693603`）：`ruff check .`、`compileall`、`pytest tests/ -v` 全部 `success`。
+  - GitHub Actions `macos-15` ARM64（Run `49756341846` & `49756693603`）：确认 `uname -m == arm64`、`CoreMLExecutionProvider` 可用、`ruff check .`、`compileall`、`pytest tests/ -v` 全部 `success`。
+  - `.venv-cuda`（Commit 之前版本，Python 3.12.10 + `onnxruntime-gpu==1.23.2` + CUDA 12 + `insightface==2.1`）：**46 passed, 2 subtests passed in 28.52s**。
+  - 覆盖：上游全部 39 项核心回归测试 + 9 项 AIzb 新增测试（品牌元数据、默认简体中文与切换英文、配置持久化/损坏备份恢复/重置默认、硬件探针及 macOS CoreML 降级、模型缺失/损坏/SHA-256/离线导入、性能预设与中文水印、UI 模式切换与状态保留、CP1252 控制台编码防崩溃退出）。
 
 ## 3. 实测性能与对比数据（本地真机，模型 `inswapper_128_fp16.onnx` + `buffalo_l`）
 
@@ -40,10 +42,9 @@
   - `--version` 返回退出码 `0`（输出 `AI直播 1.0.0`），自动初始化 `logs\aizb.log` 并识别 `DmlExecutionProvider`。
   - 真实无头图片换脸导出 `输出 测试结果.png`（`186,091` 字节），总耗时 `20.21 s`（含推理 `11.23 s`），退出码 `0`。
   - 独立 GUI 启动 5 秒存活无闪退、无黑框弹出。
-- **NVIDIA CUDA 12 绿色版 `AI直播.exe`**：
-  - `--version` 返回退出码 `0`，自动激活 `CUDAExecutionProvider` 与 `CUDA graph session`。
-  - 真实无头图片换脸导出 `输出 测试结果.png`（`186,082` 字节），总耗时 `22.24 s`（含推理 `13.19 s`），退出码 `0`；目视图像读取确认换脸正常且右下角「AI 合成画面」中文水印清晰可见。
-  - 独立 GUI 启动 5 秒存活无闪退、无黑框弹出。
+- **云端 CI 双平台打包产物校验（Run `49756693603` @ `6d237dd`）**：
+  - Windows DirectML & NVIDIA-CUDA 便携版：解压至中文+空格路径 `$RUNNER_TEMP\AI直播 测试目录`，校验内置真实 `ffmpeg.exe` (>5MB)，无控制台模式下执行 `AI直播.exe --version` 60s 内退出码 `0`（成功解决 CP1252 系统弹窗卡死缺陷）。
+  - macOS Apple Silicon (`macos-15`): 校验 `file` 为 `arm64` 原生可执行文件、`plutil -lint Info.plist` 合法、含 `NSCameraUsageDescription`、无头启动 `AI直播 --version` 退出码 `0`、`hdiutil verify` 通过 DMG 完整性检查。
 
 ## 5. 异常场景注入测试结果
 - **非法/不存在摄像头索引 (`VideoCapturer(99)`)**：抛出 `ValueError` 并由 `format_friendly_error` 转为中文访问排查建议。
