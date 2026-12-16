@@ -88,11 +88,27 @@ class HardwareProbeTests(unittest.TestCase):
                 return ProbeResult(provider, "dml", "DirectML", True, "真实推理验证通过", 1.2)
             return ProbeResult("CPUExecutionProvider", "cpu", "CPU", True, "真实推理验证通过", 0.4)
 
-        with patch("modules.hardware.detect_gpus", return_value=(["NVIDIA RTX 3060"], "546.30", "12.3")), \
+        with patch("modules.hardware.IS_MACOS", False), \
+             patch("modules.hardware.IS_WINDOWS", True), \
+             patch("modules.hardware.detect_gpus", return_value=(["NVIDIA RTX 3060"], "546.30", "12.3")), \
              patch("modules.hardware.probe_onnx_provider", side_effect=fake_probe):
             rep = detect_hardware("auto", force_refresh=True)
             self.assertEqual(rep.active_provider, "DmlExecutionProvider")
             self.assertEqual(resolve_execution_providers("auto"), ["DmlExecutionProvider", "CPUExecutionProvider"])
+
+    def test_macos_coreml_fallback_to_cpu(self) -> None:
+        def fake_probe(provider: str) -> ProbeResult:
+            if provider == "CoreMLExecutionProvider":
+                return ProbeResult(provider, "coreml", "Apple CoreML", False, "CoreML 不可用")
+            return ProbeResult("CPUExecutionProvider", "cpu", "CPU", True, "真实推理验证通过", 0.4)
+
+        with patch("modules.hardware.IS_MACOS", True), \
+             patch("modules.hardware.IS_WINDOWS", False), \
+             patch("modules.hardware.detect_gpus", return_value=(["Apple Silicon (arm64)"], None, None)), \
+             patch("modules.hardware.probe_onnx_provider", side_effect=fake_probe):
+            rep = detect_hardware("auto", force_refresh=True)
+            self.assertEqual(rep.active_provider, "CPUExecutionProvider")
+            self.assertEqual(resolve_execution_providers("auto"), ["CPUExecutionProvider"])
 
 
 class ModelVerificationTests(unittest.TestCase):
