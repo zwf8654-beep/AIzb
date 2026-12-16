@@ -69,14 +69,27 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           $verifyDir = Join-Path $env:RUNNER_TEMP "AI直播 测试目录"
+          if (Test-Path $verifyDir) { Remove-Item -Recurse -Force $verifyDir }
           New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
           $zip = Get-ChildItem dist\AIzb-v1.0.0-Windows-${{ matrix.label }}-Portable.zip
-          Expand-Archive -Path $zip.FullName -DestinationPath $verifyDir -Force
+          python -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $zip.FullName $verifyDir
           $exe = Join-Path $verifyDir "AI直播.exe"
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
-          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru -NoNewWindow
+          $ff = Join-Path $verifyDir "_internal\ffmpeg.exe"
+          if (-not (Test-Path $ff) -or (Get-Item $ff).Length -le 5MB) { throw "Invalid bundled ffmpeg: $ff" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(60000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $log = Join-Path $verifyDir "logs\aizb.log"
+            if (Test-Path $log) { Get-Content $log -Tail 80 }
+            throw "Smoke check timed out after 60s"
+          }
           Write-Host "Exit code: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "Smoke check failed with $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) {
+            $log = Join-Path $verifyDir "logs\aizb.log"
+            if (Test-Path $log) { Get-Content $log -Tail 80 }
+            throw "Smoke check failed with $($p.ExitCode)"
+          }
 
       - name: Upload Windows artifacts (${{ matrix.label }})
         uses: actions/upload-artifact@v4

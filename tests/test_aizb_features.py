@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -183,6 +184,20 @@ class UIModeAndBackendTests(unittest.TestCase):
             win._switch_ui_mode("simple")
             self.assertEqual(modules.globals.ui_mode, "simple")
             self.assertEqual(win.s_transparency.value(), 80)
+
+
+class EntryPointEncodingTests(unittest.TestCase):
+    def test_cp1252_stdout_does_not_crash_version_exit(self) -> None:
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        res = subprocess.run(
+            [sys.executable, os.path.join(root_dir, "run.py"), "--version"],
+            cwd=root_dir,
+            env=env,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr.decode("utf-8", errors="replace"))
 
 
 if __name__ == "__main__":
