@@ -53,6 +53,13 @@ execution_threads: int | None = None # Number of threads for CPU execution
 headless: bool | None = None         # Run without UI?
 log_level: str = "error"             # Logging level (e.g., 'debug', 'info', 'warning', 'error')
 
+# AIzb 商业化界面与产品级配置
+lang: str = "zh"                     # 默认简体中文
+ui_mode: str = "simple"              # "simple" | "advanced"
+performance_preset: str = "balanced" # "fast" | "balanced" | "quality" | "custom"
+preferred_backend: str = "auto"      # "auto" | "cuda" | "dml" | "openvino" | "coreml" | "cpu"
+watermark_enabled: bool = True       # 合规 AI 合成标识开关
+
 # Face Processor UI Toggles (Example)
 fp_ui: Dict[str, bool] = {"face_enhancer": False, "face_enhancer_gpen256": False, "face_enhancer_gpen512": False}
 

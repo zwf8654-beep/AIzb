@@ -1,0 +1,17 @@
+# 「AI直播」(AIzb) 公共基础依赖（已验证 Python 3.12 兼容）
+# 注意：insightface 2.1 需在安装平台专属 onnxruntime-* 后以 --no-deps 安装，避免 CPU 版 onnxruntime 覆盖加速运行时。
+numpy==2.5.5
+typing-extensions==4.16.0
+opencv-python==4.14.0.94
+cv2_enumerate_cameras==1.4.0
+onnx==1.23.2
+psutil==7.2.2
+PySide6_Essentials==6.12.1
+pillow==13.0.0
+tqdm==4.70.2
+certifi==2026.11.20
+requests==2.34.2
+scipy==1.18.1
+scikit-image==0.26.0
+scikit-learn==1.10.0
+pygrabber==0.2; sys_platform == 'win32'

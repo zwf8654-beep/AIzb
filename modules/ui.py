@@ -1,4 +1,4 @@
-"""PySide6 UI for Deep-Live-Cam.
+"""PySide6 UI for AI直播 (AIzb).
 
 Public API kept stable for the rest of the codebase:
     init(start, destroy, lang) -> _Window
@@ -17,7 +17,6 @@ import sys
 import tempfile
 import threading
 import time
-import webbrowser
 from typing import Callable, List, Optional, Tuple
 
 import cv2
@@ -29,9 +28,10 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
     Qt,
+    QUrl,
     Signal,
 )
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -53,6 +54,14 @@ from PySide6.QtWidgets import (
 
 import modules.globals
 import modules.metadata
+import modules.hardware as hardware
+import modules.logging_setup as log_setup
+import modules.model_downloader as model_dl
+import modules.paths as paths
+import modules.presets as presets
+import modules.settings as app_settings
+import modules.watermark as watermark
+from modules import imread_unicode
 from modules.capturer import get_video_frame, get_video_frame_total
 from modules.face_analyser import (
     add_blank_map,
@@ -67,7 +76,7 @@ from modules.face_analyser import (
     reset_face_analyser,
     simplify_maps,
 )
-from modules.gettext import LanguageManager
+from modules.gettext import SUPPORTED_LANGUAGES, LanguageManager
 from modules.gpu_processing import gpu_cvt_color, gpu_flip, gpu_resize
 from modules.processors.frame.core import get_frame_processors_modules
 from modules.utilities import (
@@ -75,19 +84,16 @@ from modules.utilities import (
     is_image,
     is_video,
 )
-from modules import imread_unicode
 from modules.video_capture import VideoCapturer
 
 if platform.system() == "Windows":
     from pygrabber.dshow_graph import FilterGraph
 
-import json
-
 
 # ─── constants ────────────────────────────────────────────────────────────
 
-ROOT_HEIGHT = 810
-ROOT_WIDTH = 500
+ROOT_HEIGHT = 820
+ROOT_WIDTH = 620
 
 PREVIEW_MAX_HEIGHT = 700
 PREVIEW_MAX_WIDTH = 1200
@@ -108,84 +114,98 @@ MAPPER_PREVIEW_SIZE = 100
 THUMBNAIL_SIZE = (640, 640)
 
 
-# ─── Simple view ─────────────────────────────────────────────────────────
+# ─── Commercial Dark Slate QSS ────────────────────────────────────────────
 
 QSS = """
 QWidget {
-    color: #e4e4ef;
-    font-family: "Segoe UI", "Noto Sans", Arial, sans-serif;
-    font-size: 12px;
+    color: #e6e9f4;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    font-size: 13px;
 }
 QMainWindow, QDialog, QWidget#simple, QWidget#mapper, QScrollArea, QStatusBar, QWidget#preview {
-    background-color: #1e1e2e;
+    background-color: #181a26;
 }
 QGroupBox {
-    border: 1px solid #3a3a52;
-    border-radius: 6px;
-    margin-top: 9px;
-    padding-top: 4px;
-    color: #7a9fff;
+    border: 1px solid #31364d;
+    border-radius: 8px;
+    margin-top: 10px;
+    padding: 8px 8px 6px 8px;
+    color: #88aaff;
     font-weight: 600;
+    background-color: #1e2130;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 8px;
-    padding: 0 5px;
-    color: #91afff;
+    left: 10px;
+    padding: 0 6px;
+    color: #9bb8ff;
 }
 QPushButton, QComboBox, QComboBox QAbstractItemView, QToolTip {
-    background-color: #242438;
-    selection-background-color: #364a82;
-    border: 1px solid #3a3a52;
-    border-radius: 4px;
-    padding: 4px 8px;
+    background-color: #25293d;
+    selection-background-color: #365094;
+    border: 1px solid #3b425e;
+    border-radius: 6px;
+    padding: 5px 10px;
 }
-QPushButton, QComboBox { min-height: 20px; }
-QPushButton:hover, QComboBox:hover { border-color: #5a5a7a; background-color: #2e2e42; }
-QPushButton:focus, QComboBox:focus, QSlider:focus { border: 1px solid #7a9fff; }
+QPushButton, QComboBox { min-height: 24px; }
+QPushButton:hover, QComboBox:hover { border-color: #6384d6; background-color: #2f354e; }
+QPushButton:focus, QComboBox:focus, QSlider:focus { border: 1px solid #7aa2ff; }
 QPushButton:pressed { background-color: #364a82; }
-QPushButton#primary { background-color: #4caf50; color: #101b11; font-weight: bold; }
-QPushButton#primary:hover { background-color: #66c66a; }
-QPushButton#primary:pressed { background-color: #409a44; }
-QPushButton#exit { background: transparent; border: none; color: #b7bdd6; padding: 0 6px; }
+QPushButton#primary { background-color: #38b86c; color: #0c1b12; font-weight: bold; border-color: #46cb7b; }
+QPushButton#primary:hover { background-color: #4bd080; }
+QPushButton#primary:pressed { background-color: #2ea25d; }
+QPushButton#modeActive { background-color: #3a63c8; color: #ffffff; font-weight: bold; border-color: #6891f5; }
+QPushButton#exit { background: transparent; border: none; color: #b7bdd6; padding: 0 8px; }
 QPushButton#exit:hover { color: #ffaaa5; background: #392735; }
-QPushButton#icon { font-size: 17px; padding: 0; }
+QPushButton#icon { font-size: 16px; padding: 0; }
 QPushButton:disabled, QPushButton#primary:disabled, QComboBox:disabled {
-    color: #a5aac0;
-    background: #2e2e42;
+    color: #888ea6;
+    background: #232636;
 }
 QCheckBox { spacing: 7px; color: #eef2ff; }
 QCheckBox::indicator { width: 16px; height: 16px; }
 QCheckBox::indicator:unchecked {
     width: 14px; height: 14px;
     background: #1b2030;
-    border: 1px solid #acc2ff;
-    border-radius: 2px;
+    border: 1px solid #8ea8e6;
+    border-radius: 3px;
 }
 QCheckBox::indicator:unchecked:hover { background: #364a82; }
-QSlider:horizontal { min-height: 18px; border: 1px solid transparent; }
-QSlider::groove:horizontal { height: 4px; background: #3a3a52; border-radius: 2px; }
+QSlider:horizontal { min-height: 20px; border: 1px solid transparent; }
+QSlider::groove:horizontal { height: 5px; background: #333952; border-radius: 2px; }
 QSlider::handle:horizontal {
-    background: #7a9fff;
-    width: 12px;
-    margin: -4px 0;
-    border-radius: 6px;
+    background: #7aa2ff;
+    width: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
 }
-QSlider::sub-page:horizontal { background: #7a9fff; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #7aa2ff; border-radius: 2px; }
 QLabel#imageDrop, QLabel#mappedFace {
-    background: #242438;
-    border: 1px solid #3a3a52;
+    background: #23273a;
+    border: 1px dashed #424a6b;
     border-radius: 8px;
     color: #b7bdd6;
     padding: 0;
 }
-QLabel#value { color: #acc2ff; }
-QLabel#linkLabel { color: #7a9fff; }
-QStatusBar { border-top: 1px solid #3a3a52; }
+QLabel#value { color: #acc2ff; font-weight: 600; }
+QLabel#badge {
+    background-color: #232942;
+    border: 1px solid #3c4b75;
+    border-radius: 4px;
+    padding: 2px 8px;
+    color: #9ec0ff;
+    font-size: 12px;
+}
+QLabel#notice {
+    color: #9fa9c7;
+    font-size: 12px;
+    padding: 2px 4px;
+}
+QStatusBar { border-top: 1px solid #31364d; padding: 2px; }
 QStatusBar::item, QScrollArea { border: none; }
-QScrollBar:vertical { background: #1e1e2e; width: 8px; }
-QScrollBar::handle:vertical { background: #50506d; border-radius: 4px; min-height: 20px; }
+QScrollBar:vertical { background: #181a26; width: 8px; }
+QScrollBar::handle:vertical { background: #484f6e; border-radius: 4px; min-height: 20px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
 
@@ -196,12 +216,7 @@ _APP: Optional[QApplication] = None
 _MAIN: Optional["MainWindow"] = None
 _PREVIEW: Optional["PreviewWindow"] = None
 _WEBCAM_PREVIEW: Optional["WebcamPreviewWindow"] = None
-# How long to wait quietly for a live-preview worker to notice the stop flag
-# before saying so. Shutdown then keeps waiting: it has to finish.
 WORKER_SHUTDOWN_GRACE_MS = 30000
-# How long the face may go undetected before the live preview drops the last
-# async swap result. A short detector miss keeps it, so the swap resumes at
-# once instead of showing the real face for a whole inference.
 ASYNC_SWAP_FACE_LOSS_GRACE_S = 0.5
 _MAPPER: Optional["MapperDialog"] = None
 _LIVE_MAPPER: Optional["LiveMapperDialog"] = None
@@ -216,20 +231,17 @@ def _(text: str) -> str:
     return _LANG._(text)
 
 
-# Preserve original cwd state for file dialogs.
 _RECENT_SOURCE_DIR: Optional[str] = None
 _RECENT_TARGET_DIR: Optional[str] = None
 _RECENT_OUTPUT_DIR: Optional[str] = None
 
-# QFileDialog filter strings, built from the canonical extension sets in
-# globals so every dialog stays in sync (no hand-copied lists to drift).
-_IMAGE_FILE_FILTER = "Images (" + " ".join(
+_IMAGE_FILE_FILTER = "图片文件 (" + " ".join(
     f"*{ext}" for ext in modules.globals.IMAGE_EXTENSIONS
 ) + ")"
-_MEDIA_FILE_FILTER = "Media (" + " ".join(
+_MEDIA_FILE_FILTER = "图片与视频 (" + " ".join(
     f"*{ext}" for ext in (*modules.globals.IMAGE_EXTENSIONS, *modules.globals.VIDEO_EXTENSIONS)
 ) + ")"
-_VIDEO_FILE_FILTER = "Videos (" + " ".join(
+_VIDEO_FILE_FILTER = "视频文件 (" + " ".join(
     f"*{ext}" for ext in modules.globals.VIDEO_EXTENSIONS
 ) + ")"
 
@@ -294,76 +306,11 @@ def render_video_preview(
 
 
 def save_switch_states():
-    state = {
-        "keep_fps": modules.globals.keep_fps,
-        "keep_audio": modules.globals.keep_audio,
-        "keep_frames": modules.globals.keep_frames,
-        "many_faces": modules.globals.many_faces,
-        "map_faces": modules.globals.map_faces,
-        "poisson_blend": modules.globals.poisson_blend,
-        "color_correction": modules.globals.color_correction,
-        "nsfw_filter": modules.globals.nsfw_filter,
-        "live_mirror": modules.globals.live_mirror,
-        "live_resizable": modules.globals.live_resizable,
-        "fp_ui": modules.globals.fp_ui,
-        "show_fps": modules.globals.show_fps,
-        "live_async_swap": modules.globals.live_async_swap,
-        "mouth_mask": modules.globals.mouth_mask,
-        "show_mouth_mask_box": modules.globals.show_mouth_mask_box,
-        "mouth_mask_size": modules.globals.mouth_mask_size,
-        "forehead_height": modules.globals.forehead_height,
-        "capture_resolution": list(modules.globals.capture_resolution),
-        "det_size": modules.globals.det_size,
-    }
-    try:
-        with open("switch_states.json", "w") as f:
-            json.dump(state, f)
-    except OSError:
-        pass
+    app_settings.save_settings()
 
 
 def load_switch_states():
-    try:
-        with open("switch_states.json", "r") as f:
-            state = json.load(f)
-        modules.globals.keep_fps = state.get("keep_fps", True)
-        modules.globals.keep_audio = state.get("keep_audio", True)
-        modules.globals.keep_frames = state.get("keep_frames", False)
-        modules.globals.many_faces = state.get("many_faces", False)
-        modules.globals.map_faces = state.get("map_faces", False)
-        modules.globals.poisson_blend = state.get("poisson_blend", False)
-        modules.globals.color_correction = state.get("color_correction", False)
-        modules.globals.nsfw_filter = state.get("nsfw_filter", False)
-        modules.globals.live_mirror = state.get("live_mirror", False)
-        modules.globals.live_resizable = state.get("live_resizable", False)
-        modules.globals.fp_ui = state.get("fp_ui", {"face_enhancer": False})
-        modules.globals.show_fps = state.get("show_fps", False)
-        modules.globals.live_async_swap = state.get("live_async_swap", False)
-        # Mouth mask always starts disabled (slider at 0) on launch,
-        # regardless of the persisted value — enable it explicitly each session.
-        modules.globals.mouth_mask_size = 0.0
-        modules.globals.mouth_mask = False
-        modules.globals.show_mouth_mask_box = False
-        height = state.get("forehead_height", 1.0)
-        modules.globals.forehead_height = (
-            float(height) if type(height) in (int, float) and 0 <= height <= 1 else 1.0
-        )
-        # Validate persisted camera settings before trusting them — a hand-
-        # edited/corrupt file shouldn't push a bad size into cv2/insightface.
-        res = state.get("capture_resolution")
-        if isinstance(res, (list, tuple)) and len(res) == 2:
-            try:
-                w, h = int(res[0]), int(res[1])
-                if w > 0 and h > 0:
-                    modules.globals.capture_resolution = (w, h)
-            except (TypeError, ValueError):
-                pass
-        if state.get("det_size") in (160, 320, 640):
-            modules.globals.det_size = int(state["det_size"])
-    except FileNotFoundError:
-        pass
-    except (OSError, json.JSONDecodeError):
-        pass
+    app_settings.load_settings()
 
 
 # ─── thread-safe status bridge ───────────────────────────────────────────
@@ -373,6 +320,7 @@ class _UIBridge(QObject):
     """Single QObject that owns cross-thread signals."""
 
     statusChanged = Signal(str)
+    errorRaised = Signal(str, str)
 
 
 def _emit_status(text: str) -> None:
@@ -541,12 +489,20 @@ class MainWindow(QMainWindow):
         load_switch_states()
         self._start_cb = start_cb
         self._destroy_cb = destroy_cb
+        self._syncing_controls = False
 
         self.setWindowTitle(
-            f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
+            f"{modules.metadata.name} v{modules.metadata.version} — {modules.metadata.edition}"
         )
-        self.setMinimumSize(420, 420)
-        self.resize(ROOT_WIDTH, min(ROOT_HEIGHT, self.screen().availableGeometry().height() - 64))
+        icon_path = paths.get_icon_path()
+        if icon_path:
+            self.setWindowIcon(QIcon(icon_path))
+        self.setMinimumSize(460, 480)
+        saved_size = app_settings.get_pref("window_size", None)
+        if isinstance(saved_size, (list, tuple)) and len(saved_size) == 2:
+            self.resize(max(460, int(saved_size[0])), max(480, int(saved_size[1])))
+        else:
+            self.resize(ROOT_WIDTH, min(ROOT_HEIGHT, self.screen().availableGeometry().height() - 64))
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -555,26 +511,347 @@ class MainWindow(QMainWindow):
         root.setObjectName("simple")
         scroll.setWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(5)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
+
+        layout.addLayout(self._build_toolbar())
+        self.lbl_privacy_notice = QLabel(
+            "隐私提示：纯本地 AI 推理，不上传照片或摄像头画面 · 请仅使用本人或已获授权的人脸素材"
+        )
+        self.lbl_privacy_notice.setObjectName("notice")
+        self.lbl_privacy_notice.setWordWrap(True)
+        layout.addWidget(self.lbl_privacy_notice)
+
         layout.addLayout(self._build_image_row(), 1)
-        layout.addWidget(self._build_swapper_card())
-        layout.addWidget(self._build_enhancer_card())
-        layout.addWidget(self._build_masking_card())
-        layout.addWidget(self._build_action_card())
-        layout.addWidget(self._build_camera_card())
+        self.card_preset = self._build_preset_card()
+        layout.addWidget(self.card_preset)
+        self.card_swapper = self._build_swapper_card()
+        layout.addWidget(self.card_swapper)
+        self.card_enhancer = self._build_enhancer_card()
+        layout.addWidget(self.card_enhancer)
+        self.card_masking = self._build_masking_card()
+        layout.addWidget(self.card_masking)
+        self.card_action = self._build_action_card()
+        layout.addWidget(self.card_action)
+        self.card_camera = self._build_camera_card()
+        layout.addWidget(self.card_camera)
+        self.card_system = self._build_system_card()
+        layout.addWidget(self.card_system)
 
         self.statusBar().showMessage(_("Ready"))
-        footer = QLabel("deeplivecam.net")
-        footer.setObjectName("linkLabel")
-        footer.setCursor(Qt.CursorShape.PointingHandCursor)
-        footer.mousePressEvent = lambda _e: webbrowser.open("https://deeplivecam.net")
-        self.statusBar().addPermanentWidget(footer)
+        self.lbl_backend_badge = QLabel("")
+        self.lbl_backend_badge.setObjectName("badge")
+        self._refresh_backend_badge()
+        self.statusBar().addPermanentWidget(self.lbl_backend_badge)
+
         self.btn_destroy = QPushButton(_("Exit"))
         self.btn_destroy.setObjectName("exit")
         self.btn_destroy.setToolTip(_("Stop processing and close the application"))
         self.btn_destroy.clicked.connect(self.close)
         self.statusBar().addPermanentWidget(self.btn_destroy)
+
+        self._apply_ui_mode(getattr(modules.globals, "ui_mode", "simple"))
+
+    def _build_toolbar(self) -> QHBoxLayout:
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+
+        self.btn_mode_simple = QPushButton(_("Simple Mode"))
+        self.btn_mode_advanced = QPushButton(_("Advanced Mode"))
+        self.btn_mode_simple.clicked.connect(lambda: self._switch_ui_mode("simple"))
+        self.btn_mode_advanced.clicked.connect(lambda: self._switch_ui_mode("advanced"))
+        bar.addWidget(self.btn_mode_simple)
+        bar.addWidget(self.btn_mode_advanced)
+
+        bar.addStretch(1)
+
+        self.btn_models = QPushButton(_("Model Manager"))
+        self.btn_models.clicked.connect(self._open_model_manager)
+        self.btn_wizard = QPushButton(_("System Check"))
+        self.btn_wizard.clicked.connect(self._open_wizard)
+        self.btn_about = QPushButton(_("About"))
+        self.btn_about.clicked.connect(self._open_about)
+
+        self.cb_lang = _ComboBox()
+        self.cb_lang.setToolTip(_("Language"))
+        self._lang_codes = list(SUPPORTED_LANGUAGES.keys())
+        for code in self._lang_codes:
+            self.cb_lang.addItem(SUPPORTED_LANGUAGES[code])
+        cur_lang = getattr(modules.globals, "lang", "zh")
+        if cur_lang in self._lang_codes:
+            self.cb_lang.setCurrentIndex(self._lang_codes.index(cur_lang))
+        self.cb_lang.currentIndexChanged.connect(self._on_language_change)
+
+        bar.addWidget(self.btn_models)
+        bar.addWidget(self.btn_wizard)
+        bar.addWidget(self.cb_lang)
+        bar.addWidget(self.btn_about)
+        return bar
+
+    def _build_preset_card(self) -> QGroupBox:
+        card = QGroupBox(_("Performance Preset"))
+        row = QHBoxLayout(card)
+        self.cb_preset = _ComboBox()
+        self._preset_keys = ["fast", "balanced", "quality", "custom"]
+        self._preset_labels = [
+            _("Preset Fast"),
+            _("Preset Balanced"),
+            _("Preset Quality"),
+            _("Preset Custom"),
+        ]
+        for lbl in self._preset_labels:
+            self.cb_preset.addItem(lbl)
+        cur_preset = getattr(modules.globals, "performance_preset", "balanced")
+        idx = self._preset_keys.index(cur_preset) if cur_preset in self._preset_keys else 1
+        self.cb_preset.setCurrentIndex(idx)
+        self.cb_preset.currentIndexChanged.connect(self._on_preset_change)
+
+        self.sw_watermark_simple = _Switch(
+            _("AI Watermark"),
+            getattr(modules.globals, "watermark_enabled", True),
+            _("Show AI synthetic watermark on preview and exports"),
+        )
+        self.sw_watermark_simple.toggled.connect(self._on_watermark_toggled)
+
+        row.addWidget(self.cb_preset, 2)
+        row.addWidget(self.sw_watermark_simple, 1)
+        return card
+
+    def _build_system_card(self) -> QGroupBox:
+        card = QGroupBox("硬件加速与系统维护")
+        layout = QVBoxLayout(card)
+
+        row1 = QHBoxLayout()
+        row1.addWidget(QLabel(_("Backend") + ":"))
+        self.cb_backend = _ComboBox()
+        self._backend_keys = ["auto", "cuda", "dml", "openvino", "coreml", "cpu"]
+        backend_labels = [
+            _("Backend Auto"),
+            "NVIDIA CUDA (独立显卡)",
+            "DirectML (AMD/Intel/通用 GPU)",
+            "Intel OpenVINO (核显/酷睿)",
+            "Apple CoreML (M系列芯片)",
+            "纯 CPU 兼容模式",
+        ]
+        for lbl in backend_labels:
+            self.cb_backend.addItem(lbl)
+        cur_be = getattr(modules.globals, "preferred_backend", "auto")
+        if cur_be in self._backend_keys:
+            self.cb_backend.setCurrentIndex(self._backend_keys.index(cur_be))
+        self.cb_backend.currentIndexChanged.connect(self._on_backend_change)
+        row1.addWidget(self.cb_backend, 1)
+        layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.sw_live_mirror = self._switch("live_mirror", "画面水平镜像", "开启后实时摄像头预览呈自拍镜像显示")
+        self.sw_live_resizable = self._switch("live_resizable", "预览窗口可自由缩放", "允许自由拖拽调整实时直播窗口大小")
+        self.sw_nsfw = self._switch("nsfw_filter", "安全内容过滤", "开启内置不当画面拦截校验")
+        row2.addWidget(self.sw_live_mirror, 1)
+        row2.addWidget(self.sw_live_resizable, 1)
+        row2.addWidget(self.sw_nsfw, 1)
+        layout.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        btn_logs = QPushButton("打开日志目录")
+        btn_logs.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(paths.get_logs_dir()))
+        )
+        btn_reset = QPushButton(_("Reset Defaults"))
+        btn_reset.clicked.connect(self._on_reset_defaults)
+        row3.addWidget(btn_logs)
+        row3.addStretch(1)
+        row3.addWidget(btn_reset)
+        layout.addLayout(row3)
+        return card
+
+    def _switch_ui_mode(self, mode: str) -> None:
+        modules.globals.ui_mode = mode
+        app_settings.set_pref("ui_mode", mode)
+        self._apply_ui_mode(mode)
+        save_switch_states()
+
+    def _apply_ui_mode(self, mode: str) -> None:
+        is_adv = mode == "advanced"
+        self.btn_mode_simple.setObjectName("" if is_adv else "modeActive")
+        self.btn_mode_advanced.setObjectName("modeActive" if is_adv else "")
+        for b in (self.btn_mode_simple, self.btn_mode_advanced):
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+        # 高级专属控件显隐
+        self.target_group.setVisible(is_adv)
+        self.btn_swap.setVisible(is_adv)
+        self.btn_random_face.setVisible(is_adv)
+        self.card_enhancer.setVisible(is_adv)
+        self.card_masking.setVisible(is_adv)
+        self.card_action.setVisible(is_adv)
+        self.card_system.setVisible(is_adv)
+
+        # 简洁模式保留主清晰度/融合强度与核心实时控制，隐藏高级微调开关
+        self.swapper_flags_widget.setVisible(is_adv)
+        self.sharpness_row_widget.setVisible(is_adv)
+        self.live_adv_widget.setVisible(is_adv)
+
+    def _refresh_backend_badge(self) -> None:
+        report = hardware.detect_hardware(preferred_backend=getattr(modules.globals, "preferred_backend", "auto"))
+        self.lbl_backend_badge.setText(f"后端: {report.active_label}")
+
+    def _on_preset_change(self, idx: int) -> None:
+        if self._syncing_controls or not (0 <= idx < len(self._preset_keys)):
+            return
+        key = self._preset_keys[idx]
+        presets.apply_preset(key)
+        self._sync_controls_from_globals()
+        save_switch_states()
+        self.set_status(f"已切换性能模式：{self._preset_labels[idx]}")
+
+    def _sync_controls_from_globals(self) -> None:
+        self._syncing_controls = True
+        try:
+            cur_res = tuple(modules.globals.capture_resolution)
+            res_idx = next((i for i, (_, wh) in enumerate(self._resolution_options) if wh == cur_res), 0)
+            self.cb_resolution.setCurrentIndex(res_idx)
+            cur_det = int(modules.globals.det_size)
+            if cur_det in self._det_size_options:
+                self.cb_det_size.setCurrentIndex(self._det_size_options.index(cur_det))
+            self.sw_poisson.setChecked(bool(modules.globals.poisson_blend))
+            self.sw_async_swap.setChecked(bool(modules.globals.live_async_swap))
+            self.sw_color_fix.setChecked(bool(modules.globals.color_correction))
+            self.sw_many_faces.setChecked(bool(modules.globals.many_faces))
+            self.sw_map_faces.setChecked(bool(modules.globals.map_faces))
+            self.sw_show_fps.setChecked(bool(modules.globals.show_fps))
+            self.sw_watermark_simple.setChecked(bool(getattr(modules.globals, "watermark_enabled", True)))
+            self.s_transparency.setValue(round(modules.globals.opacity * 100))
+            self.s_sharpness.setValue(round(modules.globals.sharpness * 10))
+            self.s_forehead.setValue(round(100 * (1 - modules.globals.forehead_height)))
+            enh = "None"
+            if modules.globals.fp_ui.get("face_enhancer"):
+                enh = "GFPGAN"
+            elif modules.globals.fp_ui.get("face_enhancer_gpen512"):
+                enh = "GPEN-512"
+            elif modules.globals.fp_ui.get("face_enhancer_gpen256"):
+                enh = "GPEN-256"
+            enh_idx = self._enhancer_keys.index(enh) if enh in self._enhancer_keys else 0
+            self.cb_enhancer.setCurrentIndex(enh_idx)
+        finally:
+            self._syncing_controls = False
+
+    def _on_watermark_toggled(self, checked: bool) -> None:
+        modules.globals.watermark_enabled = checked
+        app_settings.set_pref("watermark_enabled", checked)
+        save_switch_states()
+        self._schedule_preview()
+
+    def _on_backend_change(self, idx: int) -> None:
+        if self._syncing_controls or not (0 <= idx < len(self._backend_keys)):
+            return
+        key = self._backend_keys[idx]
+        modules.globals.preferred_backend = key
+        app_settings.set_pref("preferred_backend", key)
+        modules.globals.execution_providers = hardware.resolve_execution_providers(key)
+
+        # 重置已缓存的模型会话，使新后端立即生效
+        reset_face_analyser()
+        try:
+            import modules.processors.frame.face_swapper as fs
+            fs.FACE_SWAPPER = None
+        except Exception:
+            pass
+        try:
+            import modules.processors.frame.face_enhancer as fe
+            fe.FACE_ENHANCER = None
+        except Exception:
+            pass
+        for mod_name in ("modules.processors.frame.face_enhancer_gpen256", "modules.processors.frame.face_enhancer_gpen512"):
+            try:
+                mod = sys.modules.get(mod_name)
+                if mod is not None and hasattr(mod, "ENHANCER"):
+                    mod.ENHANCER = None
+            except Exception:
+                pass
+
+        self._refresh_backend_badge()
+        save_switch_states()
+        report = hardware.detect_hardware(preferred_backend=key)
+        self.set_status(f"推理加速后端已切换为：{report.active_label}")
+
+    def _on_language_change(self, idx: int) -> None:
+        if self._syncing_controls or not (0 <= idx < len(self._lang_codes)):
+            return
+        code = self._lang_codes[idx]
+        modules.globals.lang = code
+        app_settings.set_pref("language", code)
+        if _LANG is not None:
+            _LANG.load_language(code)
+        save_switch_states()
+        QMessageBox.information(
+            self,
+            "语言设置已保存",
+            f"界面语言已切换为「{SUPPORTED_LANGUAGES.get(code, code)}」，重启软件后全部菜单与界面将按新语言完整生效。",
+        )
+
+    def _on_reset_defaults(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "恢复默认设置",
+            "确定要将所有界面模式、性能参数、融合滑块与加速选项恢复为出厂推荐默认值吗？",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        app_settings.reset_to_defaults()
+        modules.globals.execution_providers = hardware.resolve_execution_providers("auto")
+        self._syncing_controls = True
+        try:
+            self._apply_ui_mode(modules.globals.ui_mode)
+            if "balanced" in self._preset_keys:
+                self.cb_preset.setCurrentIndex(self._preset_keys.index("balanced"))
+            if "auto" in self._backend_keys:
+                self.cb_backend.setCurrentIndex(self._backend_keys.index("auto"))
+            if "zh" in self._lang_codes:
+                self.cb_lang.setCurrentIndex(self._lang_codes.index("zh"))
+            self.sw_live_mirror.setChecked(bool(modules.globals.live_mirror))
+            self.sw_live_resizable.setChecked(bool(modules.globals.live_resizable))
+            self.sw_nsfw.setChecked(bool(modules.globals.nsfw_filter))
+        finally:
+            self._syncing_controls = False
+        self._sync_controls_from_globals()
+        self._refresh_backend_badge()
+        self.set_status("已恢复为推荐默认设置")
+
+    def _open_model_manager(self) -> None:
+        from modules.ui_models import ModelManagerDialog
+        dlg = ModelManagerDialog(self)
+        dlg.exec()
+
+    def _open_wizard(self) -> None:
+        from modules.ui_wizard import StartupWizardDialog
+        dlg = StartupWizardDialog(
+            self,
+            open_models_cb=self._open_model_manager,
+            get_cameras_cb=get_available_cameras,
+        )
+        dlg.exec()
+        self._refresh_cameras()
+        self._refresh_backend_badge()
+
+    def _open_about(self) -> None:
+        from modules.ui_about import AboutDialog
+        dlg = AboutDialog(self)
+        dlg.exec()
+
+    def _ensure_models_interactive(self) -> bool:
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return True
+        if model_dl.are_core_models_ready():
+            return True
+        reply = QMessageBox.question(
+            self,
+            "缺少核心 AI 模型",
+            "检测到本地尚未下载完整的人脸检测与换脸核心模型（约 600 MB），无法立即运行。\n\n是否现在打开「模型管理」下载或导入离线模型？",
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._open_model_manager()
+        return model_dl.are_core_models_ready()
 
     def _build_image_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -615,6 +892,7 @@ class MainWindow(QMainWindow):
             "Target Face", "Drop an image or video", "Select a target",
             self._on_select_target, self._load_target, allow_video=True,
         )
+        self.target_group = target
         self.btn_select_target.setToolTip(_("Choose the target image or video to apply face swap to"))
         row.addWidget(source, 1)
         row.addWidget(self.btn_swap)
@@ -634,9 +912,11 @@ class MainWindow(QMainWindow):
     def _build_swapper_card(self) -> QGroupBox:
         card = QGroupBox(_("Face Swapper"))
         layout = QVBoxLayout(card)
-        grid = QGridLayout()
+        self.swapper_flags_widget = QWidget()
+        grid = QGridLayout(self.swapper_flags_widget)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setVerticalSpacing(5)
-        layout.addLayout(grid)
+        layout.addWidget(self.swapper_flags_widget)
 
         self.sw_map_faces = _Switch(
             _("Map faces"), modules.globals.map_faces,
@@ -665,11 +945,16 @@ class MainWindow(QMainWindow):
         )
         self.s_transparency.valueChanged.connect(self._style_opacity)
         self._style_opacity(self.s_transparency.value())
+
+        self.sharpness_row_widget = QWidget()
+        sharp_layout = QVBoxLayout(self.sharpness_row_widget)
+        sharp_layout.setContentsMargins(0, 0, 0, 0)
         self.s_sharpness = self._add_slider(
-            layout, "Sharpness", 50, round(modules.globals.sharpness * 10),
+            sharp_layout, "Sharpness", 50, round(modules.globals.sharpness * 10),
             lambda n: self._on_sharpness_change(n / 10), "Sharpen the enhanced face output",
             display=lambda n: f"{n / 10:.1f}",
         )
+        layout.addWidget(self.sharpness_row_widget)
         return card
 
     def _style_opacity(self, percent: int) -> None:
@@ -686,7 +971,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(label)
         self.cb_enhancer = _ComboBox()
         label.setBuddy(self.cb_enhancer)
-        self.cb_enhancer.addItems(["None", "GFPGAN", "GPEN-512", "GPEN-256"])
+        self._enhancer_keys = ["None", "GFPGAN", "GPEN-512", "GPEN-256"]
+        self.cb_enhancer.addItems([_("None"), "GFPGAN (1024)", "GPEN-512", "GPEN-256"])
         initial = "None"
         if modules.globals.fp_ui.get("face_enhancer", False):
             initial = "GFPGAN"
@@ -694,8 +980,8 @@ class MainWindow(QMainWindow):
             initial = "GPEN-512"
         elif modules.globals.fp_ui.get("face_enhancer_gpen256", False):
             initial = "GPEN-256"
-        self.cb_enhancer.setCurrentText(initial)
-        self.cb_enhancer.currentTextChanged.connect(self._on_enhancer_change)
+        self.cb_enhancer.setCurrentIndex(self._enhancer_keys.index(initial))
+        self.cb_enhancer.currentIndexChanged.connect(self._on_enhancer_index_change)
         self.cb_enhancer.setToolTip(_("Select a face enhancement model (None = no enhancement)"))
         layout.addWidget(self.cb_enhancer, 1)
         return card
@@ -766,33 +1052,32 @@ class MainWindow(QMainWindow):
 
     def _build_camera_card(self) -> QGroupBox:
         card = QGroupBox(_("Live Settings"))
-        grid = QGridLayout(card)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
+        outer = QVBoxLayout(card)
+        outer.setSpacing(6)
 
+        cam_row = QHBoxLayout()
         self.cb_camera = _ComboBox()
         self.cb_camera.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.cb_camera.setToolTip(_("Select which camera to use for live mode"))
-        grid.addWidget(self.cb_camera, 0, 0, 1, 4)
+        self.cb_camera.currentIndexChanged.connect(self._on_camera_change)
+        cam_row.addWidget(self.cb_camera, 1)
 
         self.btn_refresh = QPushButton("⟳")
         self.btn_refresh.setObjectName("icon")
-        self.btn_refresh.setFixedSize(32, 30)
+        self.btn_refresh.setFixedSize(36, 30)
         self.btn_refresh.setToolTip(_("Refresh cameras"))
         self.btn_refresh.clicked.connect(self._refresh_cameras)
-        grid.addWidget(self.btn_refresh, 0, 4, alignment=Qt.AlignmentFlag.AlignRight)
+        cam_row.addWidget(self.btn_refresh)
+        outer.addLayout(cam_row)
 
-        self.btn_live = QPushButton(_("Live"))
-        self.btn_live.setObjectName("primary")
-        self.btn_live.setToolTip(_("Start real-time face swap using webcam"))
-        self.btn_live.clicked.connect(self._on_live)
-        self._refresh_cameras()
+        self.live_adv_widget = QWidget()
+        grid = QGridLayout(self.live_adv_widget)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
 
-        grid.addWidget(QLabel(_("Resolution:")), 1, 0)
+        grid.addWidget(QLabel(_("Resolution:")), 0, 0)
         self.cb_resolution = _ComboBox()
-        # 640x480 is native on virtually every webcam and the safest 30fps
-        # mode on USB 2.0. Higher tiers are 16:9 and useful when the camera
-        # supports them natively (DSLR + capture card, USB 3.0 webcams).
         self._resolution_options = [
             ("640 x 480", (640, 480)),
             ("960 x 540 (qHD)", (960, 540)),
@@ -813,16 +1098,14 @@ class MainWindow(QMainWindow):
             "30fps choice. qHD often works too. HD/FHD typically drop to "
             "~10fps on USB 2.0 webcams due to isochronous bandwidth limits."
         ))
-        grid.addWidget(self.cb_resolution, 1, 1)
-        grid.addWidget(QLabel(_("Det size:")), 1, 2)
+        grid.addWidget(self.cb_resolution, 0, 1)
+
+        grid.addWidget(QLabel(_("Det size:")), 0, 2)
         self.cb_det_size = _ComboBox()
         self._det_size_options = [160, 320, 640]
         for v in self._det_size_options:
             self.cb_det_size.addItem(f"{v} x {v}")
         cur_det = int(getattr(modules.globals, 'det_size', modules.globals.DEFAULT_DET_SIZE))
-        # Normalize to a valid option first so .index() can never raise: fall back
-        # to the default size, then to the last (highest) option if even that is
-        # somehow missing.
         if cur_det not in self._det_size_options:
             cur_det = (modules.globals.DEFAULT_DET_SIZE
                        if modules.globals.DEFAULT_DET_SIZE in self._det_size_options
@@ -834,7 +1117,7 @@ class MainWindow(QMainWindow):
             "Face detection input resolution. Lower = faster, less accurate at "
             "distance. Changes take effect on next face analyser init."
         ))
-        grid.addWidget(self.cb_det_size, 1, 3, 1, 2)
+        grid.addWidget(self.cb_det_size, 0, 3)
 
         self.sw_async_swap = self._switch(
             "live_async_swap", "Async swap",
@@ -849,20 +1132,43 @@ class MainWindow(QMainWindow):
         toggles = QHBoxLayout()
         toggles.addWidget(self.sw_show_fps, 1)
         toggles.addWidget(self.sw_async_swap, 1)
-        grid.addLayout(toggles, 2, 0, 1, 5)
-        grid.addWidget(self.btn_live, 3, 0, 1, 5)
+        grid.addLayout(toggles, 1, 0, 1, 4)
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(3, 1)
+        outer.addWidget(self.live_adv_widget)
+
+        self.btn_live = QPushButton(_("Live"))
+        self.btn_live.setObjectName("primary")
+        self.btn_live.setMinimumHeight(34)
+        self.btn_live.setToolTip(_("Start real-time face swap using webcam"))
+        self.btn_live.clicked.connect(self._on_live)
+        outer.addWidget(self.btn_live)
+
+        self._refresh_cameras()
         return card
 
+    def _on_camera_change(self, idx: int) -> None:
+        if self._syncing_controls:
+            return
+        if 0 <= idx < len(getattr(self, "_camera_indices", [])):
+            app_settings.set_pref("camera_index", self._camera_indices[idx])
+            app_settings.set_pref("camera_name", self.cb_camera.currentText())
+            save_switch_states()
+
     def _refresh_cameras(self) -> None:
-        previous = self.cb_camera.currentText()
-        self._camera_indices, names = get_available_cameras()
-        self.cb_camera.clear()
-        self.cb_camera.addItems(names if self._camera_indices else [_("No cameras found")])
-        self.cb_camera.setCurrentText(previous)
-        self.cb_camera.setEnabled(bool(self._camera_indices))
-        self.btn_live.setEnabled(bool(self._camera_indices))
+        was_syncing = self._syncing_controls
+        self._syncing_controls = True
+        try:
+            previous = self.cb_camera.currentText() or str(app_settings.get_pref("camera_name", ""))
+            self._camera_indices, names = get_available_cameras()
+            self.cb_camera.clear()
+            self.cb_camera.addItems(names if self._camera_indices else [_("No cameras found")])
+            if previous and previous in names:
+                self.cb_camera.setCurrentText(previous)
+            self.cb_camera.setEnabled(bool(self._camera_indices))
+            self.btn_live.setEnabled(bool(self._camera_indices))
+        finally:
+            self._syncing_controls = was_syncing
 
     def _on_resolution_change(self, idx: int) -> None:
         if 0 <= idx < len(self._resolution_options):
@@ -994,6 +1300,10 @@ class MainWindow(QMainWindow):
         if not value:
             close_mapper_window()
 
+    def _on_enhancer_index_change(self, idx: int) -> None:
+        if 0 <= idx < len(self._enhancer_keys):
+            self._on_enhancer_change(self._enhancer_keys[idx])
+
     def _on_enhancer_change(self, choice: str) -> None:
         key_map = {
             "None": None,
@@ -1048,6 +1358,8 @@ class MainWindow(QMainWindow):
         self._schedule_preview()
 
     def _on_start(self) -> None:
+        if not self._ensure_models_interactive():
+            return
         if _MAPPER is not None and _MAPPER.isVisible():
             update_status("Please complete pop-up or close it.")
             return
@@ -1098,6 +1410,8 @@ class MainWindow(QMainWindow):
             _PREVIEW.show()
 
     def _on_live(self) -> None:
+        if not self._ensure_models_interactive():
+            return
         idx = self.cb_camera.currentIndex()
         if idx < 0 or idx >= len(self._camera_indices):
             update_status("No camera available")
@@ -1110,9 +1424,12 @@ class MainWindow(QMainWindow):
         if not modules.globals.map_faces:
             if modules.globals.source_path is None:
                 update_status("Please select a source image first")
+                if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                    QMessageBox.information(self, "提示", "请先在上方「源人脸素材」中选择一张清晰的正面人脸照片。")
                 return
             from modules.face_analyser import get_face_analyser
             from modules.processors.frame.face_swapper import get_face_swapper
+            update_status("正在加载 AI 推理引擎，首次启动可能需要数秒...")
             get_face_analyser()
             get_face_swapper()
             _open_webcam_preview(camera_index)
@@ -1121,7 +1438,8 @@ class MainWindow(QMainWindow):
             _open_live_mapper_dialog(camera_index, modules.globals.source_target_map)
 
     def closeEvent(self, event):
-        # Treat OS-level close as Destroy click
+        app_settings.set_pref("window_size", [self.width(), self.height()])
+        save_switch_states()
         self._destroy_cb()
         event.accept()
 
@@ -1143,6 +1461,9 @@ class PreviewWindow(QWidget):
         super().__init__()
         self.setObjectName("preview")
         self.setWindowTitle(_("Preview"))
+        icon_path = paths.get_icon_path()
+        if icon_path:
+            self.setWindowIcon(QIcon(icon_path))
         self.resize(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1197,6 +1518,7 @@ class PreviewWindow(QWidget):
         from modules.processors.frame.core import get_frame_processors_modules as _gfpm
         for fp in _gfpm(modules.globals.frame_processors):
             temp_frame = fp.process_frame(get_one_face(source_frame), temp_frame)
+        temp_frame = watermark.apply_ai_watermark(temp_frame)
         # Fit to current widget size while preserving aspect ratio.
         h, w = temp_frame.shape[:2]
         bound_w = min(PREVIEW_MAX_WIDTH, max(self.width(), PREVIEW_DEFAULT_WIDTH))
@@ -1419,6 +1741,8 @@ class _ProcessingWorker(QThread):
                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2,
                 )
 
+            temp_frame = watermark.apply_ai_watermark(temp_frame)
+
             try:
                 self._pq.put_nowait(temp_frame)
             except queue.Full:
@@ -1439,7 +1763,10 @@ class WebcamPreviewWindow(QWidget):
     def __init__(self, camera_index: int):
         super().__init__()
         self.setObjectName("preview")
-        self.setWindowTitle("Live Preview")
+        self.setWindowTitle(_("Live Preview"))
+        icon_path = paths.get_icon_path()
+        if icon_path:
+            self.setWindowIcon(QIcon(icon_path))
         self.resize(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1448,10 +1775,31 @@ class WebcamPreviewWindow(QWidget):
         self._image_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self._image_label, 1)
 
-        self._cap = VideoCapturer(camera_index)
+        self._camera_failed = False
+        try:
+            self._cap = VideoCapturer(camera_index)
+        except Exception as exc:
+            self._camera_failed = True
+            update_status("Failed to start camera")
+            if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                QMessageBox.warning(
+                    self,
+                    "摄像头不可用",
+                    f"未能访问所选摄像头：{exc}\n\n请确认设备未拔出、未被其他软件占用，并在主界面点击「刷新摄像头列表」。",
+                )
+            QTimer.singleShot(0, self.close)
+            return
+
         req_w, req_h = modules.globals.capture_resolution
         if not self._cap.start(req_w, req_h, 60):
+            self._camera_failed = True
             update_status("Failed to start camera")
+            if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                QMessageBox.warning(
+                    self,
+                    "摄像头启动失败",
+                    "无法打开所选摄像头。\n\n常见原因：\n1. 摄像头正被微信/QQ/腾讯会议/OBS/浏览器等程序占用；\n2. 系统摄像头权限未开启；\n3. 尝试降低「采集分辨率」或点击刷新摄像头后重试。",
+                )
             QTimer.singleShot(0, self.close)
             return
 
@@ -1482,6 +1830,8 @@ class WebcamPreviewWindow(QWidget):
 
     def _tick(self) -> None:
         if self._stop_event.is_set():
+            if not getattr(self, "_closing_by_user", False):
+                update_status("摄像头已断开或停止输出，实时预览已安全关闭")
             self.close()
             return
         try:
@@ -1492,6 +1842,7 @@ class WebcamPreviewWindow(QWidget):
         self._image_label.setPixmap(_bgr_to_qpixmap(bgr_frame))
 
     def closeEvent(self, event) -> None:
+        self._closing_by_user = True
         # __init__ can bail out before these exist (e.g. the camera fails to open),
         # and closeEvent still runs.
         stop_event = getattr(self, "_stop_event", None)
@@ -1800,31 +2151,63 @@ class _Window:
         self._app.exec()
 
 
+def _show_friendly_error_dialog(title: str, message: str) -> None:
+    box = QMessageBox(_MAIN)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(title)
+    box.setText(message)
+    btn_logs = box.addButton("打开日志目录", QMessageBox.ButtonRole.ActionRole)
+    box.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
+    box.exec()
+    if box.clickedButton() == btn_logs:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(paths.get_logs_dir()))
+
+
 def init(
     start: Callable[[], None], destroy: Callable[[], None], lang: str
 ) -> _Window:
     global _APP, _MAIN, _PREVIEW, _LANG, _BRIDGE
 
-    _LANG = LanguageManager(lang)
+    _LANG = LanguageManager(lang or "zh")
     if QApplication.instance() is None:
         _APP = QApplication(sys.argv)
     else:
         _APP = QApplication.instance()
+    _APP.setApplicationName(modules.metadata.name)
+    _APP.setApplicationVersion(modules.metadata.version)
     _APP.setStyle("Fusion")
     _APP.setStyleSheet(QSS)
+    icon_path = paths.get_icon_path()
+    if icon_path:
+        _APP.setWindowIcon(QIcon(icon_path))
+
+    is_interactive = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+    splash = None
+    if is_interactive:
+        from modules.ui_splash import BrandSplashScreen
+        splash = BrandSplashScreen()
+        splash.show()
+        splash.set_stage("正在初始化硬件加速与本地配置...")
+        _APP.processEvents()
 
     _BRIDGE = _UIBridge()
+
     def _destroy_with_cleanup(*args, **kwargs):
-        # core.destroy() ends in a bare quit(), which raises SystemExit and tears
-        # the interpreter down without unwinding Qt. Destroying a running QThread
-        # is fatal in Qt, so stop the live-preview workers before that happens.
         _close_live_windows()
         return destroy(*args, **kwargs)
 
     _MAIN = MainWindow(start, _destroy_with_cleanup)
     _PREVIEW = PreviewWindow()
 
-    # Route status updates onto the UI thread regardless of caller.
     _BRIDGE.statusChanged.connect(_MAIN.set_status)
+    _BRIDGE.errorRaised.connect(_show_friendly_error_dialog)
+    log_setup.set_ui_error_handler(lambda title, msg: _BRIDGE.errorRaised.emit(title, msg))
+
+    if splash is not None:
+        splash.set_stage("加载完成，正在进入主界面...")
+        splash.finish(_MAIN)
+
+    if is_interactive and not app_settings.get_pref("first_run_completed", False):
+        QTimer.singleShot(200, _MAIN._open_wizard)
 
     return _Window(_APP, _MAIN)

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>AI直播</string>
+    <key>CFBundleDisplayName</key>
+    <string>AI直播</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.aizb.desktop</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>aizb.icns</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSArchitecturePriority</key>
+    <array>
+        <string>arm64</string>
+    </array>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>「AI直播」需要访问您的摄像头以进行实时人像替换与直播预览（所有图像均仅在本地处理）。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>当您需要录制或处理带音频的视频时，「AI直播」可能需要读取音轨信息。</string>
+</dict>
+</plist>

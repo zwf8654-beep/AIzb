@@ -49,11 +49,13 @@ def get_face_analyser() -> Any:
                     build_provider_config,
                 )
                 from modules.model_downloader import ensure_insightface_pack
+                from modules.paths import get_insightface_root
 
                 ensure_insightface_pack('buffalo_l')
                 providers = build_provider_config()
                 analyser = insightface.app.FaceAnalysis(
                     name='buffalo_l',
+                    root=get_insightface_root(),
                     providers=providers,
                     allowed_modules=['detection', 'recognition', 'landmark_2d_106']
                 )
@@ -145,6 +147,8 @@ def _analyse_faces(frame: Frame) -> list:
     landmark_2d_106 model when only face_swapper is active (saves ~1ms
     per face and avoids an unnecessary ONNX session call).
     """
+    if frame is None:
+        return []
     fa = get_face_analyser()
 
     bboxes, kpss = fa.det_model.detect(frame, max_num=0, metric="default")
@@ -200,6 +204,8 @@ def detect_one_face_fast(frame: Frame) -> Any:
     Returns a Face with bbox, kps, det_score (enough for face swap).
     ~10ms vs ~16ms for full get_one_face() at 1080p.
     """
+    if frame is None:
+        return None
     from insightface.app.common import Face
     fa = get_face_analyser()
     bboxes, kpss = fa.det_model.detect(frame, max_num=0, metric='default')
@@ -211,6 +217,8 @@ def detect_one_face_fast(frame: Frame) -> Any:
 
 def detect_many_faces_fast(frame: Frame) -> Any:
     """Detection-only multi-face — skips landmark and recognition."""
+    if frame is None:
+        return None
     from insightface.app.common import Face
     fa = get_face_analyser()
     bboxes, kpss = fa.det_model.detect(frame, max_num=0, metric='default')

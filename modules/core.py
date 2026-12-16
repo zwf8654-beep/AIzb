@@ -53,11 +53,11 @@ def parse_args() -> None:
     program.add_argument('--mouth-mask', help='mask the mouth region', dest='mouth_mask', action='store_true', default=False)
     program.add_argument('--video-encoder', help='adjust output video encoder', dest='video_encoder', default='libx264', choices=['libx264', 'libx265', 'libvpx-vp9'])
     program.add_argument('--video-quality', help='adjust output video quality', dest='video_quality', type=int, default=18, choices=range(52), metavar='[0-51]')
-    program.add_argument('-l', '--lang', help='Ui language', default="en")
+    program.add_argument('-l', '--lang', help='Ui language', default=None)
     program.add_argument('--live-mirror', help='The live camera display as you see it in the front-facing camera frame', dest='live_mirror', action='store_true', default=False)
     program.add_argument('--live-resizable', help='The live camera frame is resizable', dest='live_resizable', action='store_true', default=False)
     program.add_argument('--max-memory', help='maximum amount of RAM in GB', dest='max_memory', type=int, default=suggest_max_memory())
-    program.add_argument('--execution-provider', help='execution provider', dest='execution_provider', default=[suggest_default_execution_provider()], choices=suggest_execution_providers(), nargs='+')
+    program.add_argument('--execution-provider', help='execution provider', dest='execution_provider', default=None, choices=suggest_execution_providers(), nargs='+')
     program.add_argument('--execution-threads', help='number of execution threads', dest='execution_threads', type=int, default=None)
     program.add_argument('--det-size', help='face detection input size (160, 320, or 640)', dest='det_size', type=int, default=modules.globals.DEFAULT_DET_SIZE, choices=[160, 320, 640])
     program.add_argument('-v', '--version', action='version', version=f'{modules.metadata.name} {modules.metadata.version}')
@@ -87,10 +87,16 @@ def parse_args() -> None:
     modules.globals.live_mirror = args.live_mirror
     modules.globals.live_resizable = args.live_resizable
     modules.globals.max_memory = args.max_memory
-    modules.globals.execution_providers = decode_execution_providers(args.execution_provider)
+    modules.globals.execution_providers = (
+        decode_execution_providers(args.execution_provider)
+        if args.execution_provider
+        else decode_execution_providers([suggest_default_execution_provider()])
+    )
     modules.globals.execution_threads = args.execution_threads
     modules.globals.det_size = args.det_size
-    modules.globals.lang = args.lang
+    modules.globals.lang = args.lang or "zh"
+    modules.globals._cli_lang_override = args.lang is not None
+    modules.globals._cli_ep_override = args.execution_provider is not None
 
     # The argparse default (None) avoids evaluating suggest_execution_threads()
     # before providers are decoded, and deprecated-arg overrides above may
@@ -203,13 +209,20 @@ def pre_check() -> bool:
     if sys.version_info < (3, 9):
         update_status('Python version is not supported - please upgrade to 3.9 or higher.')
         return False
-    if not shutil.which('ffmpeg'):
+    ffmpeg_ok = bool(shutil.which('ffmpeg'))
+    if not ffmpeg_ok:
+        try:
+            from modules.paths import resolve_binary
+            ffmpeg_ok = bool(resolve_binary('ffmpeg'))
+        except Exception:
+            ffmpeg_ok = False
+    if not ffmpeg_ok:
         update_status('ffmpeg is not installed.')
         return False
     return True
 
 
-def update_status(message: str, scope: str = 'DLC.CORE') -> None:
+def update_status(message: str, scope: str = 'AIzb') -> None:
     print(f'[{scope}] {message}')
     if not modules.globals.headless:
         ui.update_status(message)
@@ -237,9 +250,19 @@ def start() -> None:
             update_status('Progressing...', frame_processor.NAME)
             frame_processor.process_image(modules.globals.source_path, modules.globals.output_path, modules.globals.output_path)
             release_resources()
+        try:
+            if getattr(modules.globals, 'watermark_enabled', True) and modules.globals.output_path and os.path.isfile(modules.globals.output_path):
+                from modules import imread_unicode, imwrite_unicode
+                from modules.watermark import apply_ai_watermark
+                out_img = imread_unicode(modules.globals.output_path)
+                if out_img is not None:
+                    imwrite_unicode(modules.globals.output_path, apply_ai_watermark(out_img))
+        except Exception:
+            pass
         if is_image(modules.globals.target_path):
             elapsed = time.time() - start_time
-            update_status(f'Processing to image succeed! (Time: {elapsed:.2f}s)')
+            update_status('Processing to image succeed!')
+            print(f'[AIzb] Processing to image succeed! (Time: {elapsed:.2f}s)')
         else:
             update_status('Processing to image failed!')
         return
@@ -296,6 +319,16 @@ def start() -> None:
             update_status('Progressing...', frame_processor.NAME)
             frame_processor.process_video(modules.globals.source_path, temp_frame_paths)
             release_resources()
+        try:
+            if getattr(modules.globals, 'watermark_enabled', True):
+                from modules import imread_unicode, imwrite_unicode
+                from modules.watermark import apply_ai_watermark
+                for fp_path in temp_frame_paths:
+                    img = imread_unicode(fp_path)
+                    if img is not None:
+                        imwrite_unicode(fp_path, apply_ai_watermark(img))
+        except Exception:
+            pass
         processing_time = time.time() - processing_start
         fps_processing = total_frames / processing_time if processing_time > 0 else 0
         update_status(f'Frame processing completed in {processing_time:.2f}s ({fps_processing:.2f} fps)')
@@ -341,17 +374,32 @@ def destroy(to_quit=True) -> None:
 
 def run() -> None:
     parse_args()
-    if not pre_check():
-        return
-    for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
-        if not frame_processor.pre_check():
-            return
-    # Pre-load face analyser in main thread before GUI starts
-    #from modules.face_analyser import get_face_analyser
-    #get_face_analyser()
-    limit_resources()
     if modules.globals.headless:
+        if not pre_check():
+            return
+        for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
+            if not frame_processor.pre_check():
+                return
+        limit_resources()
         start()
     else:
+        from modules.settings import load_settings
+        from modules.hardware import resolve_execution_providers
+        cli_lang = getattr(modules.globals, '_cli_lang_override', False)
+        cli_ep = getattr(modules.globals, '_cli_ep_override', False)
+        saved_lang = modules.globals.lang
+        saved_ep = list(modules.globals.execution_providers)
+        load_settings()
+        if cli_lang:
+            modules.globals.lang = saved_lang
+        if cli_ep:
+            modules.globals.execution_providers = saved_ep
+        else:
+            modules.globals.execution_providers = resolve_execution_providers(
+                getattr(modules.globals, 'preferred_backend', 'auto')
+            )
+        if modules.globals.execution_threads is None or not cli_ep:
+            modules.globals.execution_threads = suggest_execution_threads()
+        limit_resources()
         window = ui.init(start, destroy, modules.globals.lang)
         window.mainloop()

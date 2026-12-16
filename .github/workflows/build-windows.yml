@@ -1,0 +1,86 @@
+name: Build Windows (DirectML & NVIDIA CUDA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "构建变体 (all / dml / cuda)"
+        required: true
+        default: "all"
+  workflow_call:
+    inputs:
+      variant:
+        required: false
+        type: string
+        default: "all"
+
+jobs:
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: dml
+            label: DirectML
+            req: requirements/windows-dml.txt
+            ort_fix: onnxruntime-directml==1.24.4
+          - variant: cuda
+            label: NVIDIA-CUDA
+            req: requirements/windows-cuda.txt
+            ort_fix: onnxruntime-gpu==1.23.2
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements/*.txt"
+
+      - name: Install FFmpeg & Inno Setup
+        shell: pwsh
+        run: |
+          choco install ffmpeg innosetup -y --no-progress
+          refreshenv
+
+      - name: Install build dependencies (${{ matrix.label }})
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r ${{ matrix.req }} pyinstaller pefile
+          pip install --no-deps insightface==2.1
+          pip install --force-reinstall --no-deps ${{ matrix.ort_fix }}
+
+      - name: Build Windows packages (${{ matrix.label }})
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          pwsh -File scripts/build_windows.ps1 -Variant ${{ matrix.variant }} -PythonExe $py
+
+      - name: Smoke verify Portable EXE (Chinese + Space path)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $verifyDir = Join-Path $env:RUNNER_TEMP "AI直播 测试目录"
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+          $zip = Get-ChildItem dist\AIzb-v1.0.0-Windows-${{ matrix.label }}-Portable.zip
+          Expand-Archive -Path $zip.FullName -DestinationPath $verifyDir -Force
+          $exe = Join-Path $verifyDir "AI直播.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru -NoNewWindow
+          Write-Host "Exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Smoke check failed with $($p.ExitCode)" }
+
+      - name: Upload Windows artifacts (${{ matrix.label }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.variant }}-dist
+          path: |
+            dist/AIzb-v1.0.0-Windows-${{ matrix.label }}-Portable.zip
+            dist/AIzb-v1.0.0-Windows-${{ matrix.label }}-Setup.exe
+            dist/SHA256SUMS-Windows.txt
+          if-no-files-found: error

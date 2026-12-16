@@ -49,7 +49,13 @@ class DetectFpsTests(unittest.TestCase):
         with mock.patch.object(utilities.subprocess, "check_output", return_value="30000/1001\n") as check:
             self.assertAlmostEqual(utilities.detect_fps("demo.mp4"), 30000 / 1001)
 
-        check.assert_called_once_with(mock.ANY, encoding="utf-8")
+        check.assert_called_once()
+        _args, kwargs = check.call_args
+        self.assertEqual(kwargs.get("encoding"), "utf-8")
+        if utilities.platform.system() == "Windows":
+            self.assertIn("creationflags", kwargs)
+        else:
+            self.assertNotIn("creationflags", kwargs)
 
     def test_detect_fps_falls_back_on_command_failure(self) -> None:
         utilities = _load_utilities_module()

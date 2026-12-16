@@ -184,21 +184,18 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float) -> b
                 '-cq', str(modules.globals.video_quality), '-b:v', '0',
             ]
     elif 'DmlExecutionProvider' in modules.globals.execution_providers:
+        # DirectML 下优先使用稳定的软件编码器，避免在 Intel/NVIDIA 机器上硬编码 AMD h264_amf 失败
         if encoder == 'libx264':
-            encoder = 'h264_amf'
-            is_hw_encoder = True
             encoder_options = [
-                '-quality', 'quality', '-rc', 'vbr_latency',
-                '-qp_i', str(modules.globals.video_quality),
-                '-qp_p', str(modules.globals.video_quality),
+                '-preset', 'medium',
+                '-crf', str(modules.globals.video_quality),
+                '-tune', 'film',
             ]
         elif encoder == 'libx265':
-            encoder = 'hevc_amf'
-            is_hw_encoder = True
             encoder_options = [
-                '-quality', 'quality', '-rc', 'vbr_latency',
-                '-qp_i', str(modules.globals.video_quality),
-                '-qp_p', str(modules.globals.video_quality),
+                '-preset', 'medium',
+                '-crf', str(modules.globals.video_quality),
+                '-x265-params', 'log-level=error',
             ]
 
     if not is_hw_encoder:
@@ -271,8 +268,12 @@ def _run_pipe_pipeline(
     """Run the FFmpeg-pipe read → process → encode pipeline once."""
 
     # --- Reader: decode source video to raw BGR24 on stdout ---
+    from modules.utilities import _resolve_ffmpeg, _win_no_window_kwargs
+    ffmpeg_bin = _resolve_ffmpeg()
+    popen_extra = _win_no_window_kwargs()
+
     reader_cmd = [
-        'ffmpeg', '-hide_banner',
+        ffmpeg_bin, '-hide_banner',
         '-hwaccel', 'auto',
         '-i', target_path,
         '-f', 'rawvideo',
@@ -283,7 +284,7 @@ def _run_pipe_pipeline(
 
     # --- Writer: encode raw BGR24 from stdin ---
     writer_cmd = [
-        'ffmpeg', '-hide_banner',
+        ffmpeg_bin, '-hide_banner',
         '-f', 'rawvideo',
         '-pix_fmt', 'bgr24',
         '-s', f'{width}x{height}',
@@ -304,10 +305,10 @@ def _run_pipe_pipeline(
     writer = None
     try:
         reader = subprocess.Popen(
-            reader_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            reader_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_extra,
         )
         writer = subprocess.Popen(
-            writer_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+            writer_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **popen_extra,
         )
     except Exception as e:
         print(f"[DLC.CORE] Failed to start FFmpeg pipes: {e}")
@@ -372,6 +373,9 @@ def _run_pipe_pipeline(
                         frame = fp.process_frame(source_face, frame, target_face=target_face)
                     except TypeError:
                         frame = fp.process_frame(source_face, frame)
+
+                from modules.watermark import apply_ai_watermark
+                frame = apply_ai_watermark(frame)
 
                 writer.stdin.write(frame.tobytes())
                 processed_count += 1

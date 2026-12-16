@@ -1,31 +1,64 @@
+# Python / bytecode / caches
 __pycache__/
 *.py[cod]
 *$py.class
 *.pyc
-.idea
-.todo
-*.log
-*.backup
-tf_env/
-*.png
-*.mp4
-*.mkv
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-.tmp/
-temp/
+# Virtual environments
 .venv/
+.venv*/
 venv/
 env/
-workflow/
-gfpgan/
-models/inswapper_128.onnx
-models/GFPGANv1.4.pth
-*.onnx
-models/DMDNet.pth
-faceswap/
+tf_env/
+
+# IDE / OS
+.idea/
 .vscode/
+.DS_Store
+Thumbs.db
+
+# Logs & runtime user state
+*.log
+logs/
+*.backup
 switch_states.json
-/models
-install.bat
-/.claude
-*.bat
+config.json
+.tmp/
+temp/
+
+# Large models & partial downloads
+*.onnx
+*.onnx_data
+*.pth
+*.part
+/models/*.onnx
+/models/buffalo_l/
+gfpgan/
+faceswap/
+workflow/
+
+# Packaging & build artifacts
+build/
+dist/
+dist_verify/
+packaging/**/output/
+*.spec.bak
+
+# Media outputs (do not ignore brand assets)
+*.mp4
+*.mkv
+output*.png
+!assets/*.png
+!assets/**/*.png
+!media/*.png
+
+# Secrets & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*

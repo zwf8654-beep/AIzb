@@ -24,9 +24,20 @@ import os
 from collections import deque
 import time
 
+from modules.paths import get_models_dir
+
 FACE_SWAPPER = None
 THREAD_LOCK = threading.Lock()
 NAME = "DLC.FACE-SWAPPER"
+
+
+def _is_cuda_execution_active() -> bool:
+    if any(
+        p == "CUDAExecutionProvider" or (isinstance(p, tuple) and p[0] == "CUDAExecutionProvider")
+        for p in modules.globals.execution_providers
+    ):
+        return True
+    return False
 
 # --- START: Added for Interpolation ---
 PREVIOUS_FRAME_RESULT = None # Stores the final processed frame from the previous step
@@ -232,14 +243,11 @@ FRAME_SKIP_COUNTER = 0
 ADAPTIVE_QUALITY = True
 # --- END: Mac M1-M5 Optimizations ---
 
-abs_dir = os.path.dirname(os.path.abspath(__file__))
-models_dir = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(abs_dir))), "models"
-)
+models_dir = get_models_dir()
 
 def pre_check() -> bool:
     # Use models_dir instead of abs_dir to save to the correct location
-    download_directory_path = models_dir
+    download_directory_path = get_models_dir()
 
     # Make sure the models directory exists, catch permission errors if they occur
     try:
@@ -251,7 +259,7 @@ def pre_check() -> bool:
     from modules.model_downloader import ensure_any
 
     variants = ["inswapper_128.onnx", "inswapper_128_fp16.onnx"]
-    if _HAS_TORCH_CUDA:
+    if _HAS_TORCH_CUDA or _is_cuda_execution_active() or "DmlExecutionProvider" in modules.globals.execution_providers or "CoreMLExecutionProvider" in modules.globals.execution_providers:
         variants.reverse()
     if ensure_any(variants) is None:
         update_status(
@@ -264,11 +272,11 @@ def pre_check() -> bool:
 
 
 def pre_start() -> bool:
-    # Check for either model variant
-    fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
-    fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
+    cur_models_dir = get_models_dir()
+    fp16_path = os.path.join(cur_models_dir, "inswapper_128_fp16.onnx")
+    fp32_path = os.path.join(cur_models_dir, "inswapper_128.onnx")
     if not os.path.exists(fp16_path) and not os.path.exists(fp32_path):
-        update_status(f"Model not found in {models_dir}. Please download inswapper_128.onnx.", NAME)
+        update_status(f"Model not found in {cur_models_dir}. Please download inswapper_128.onnx.", NAME)
         return False
 
     # Try to get the face swapper to ensure it loads correctly
@@ -284,22 +292,30 @@ def get_face_swapper() -> Any:
 
     with THREAD_LOCK:
         if FACE_SWAPPER is None:
-            # Prefer FP16 on GPUs with Tensor Cores (Turing+) — half the
-            # memory bandwidth, faster inference.  Fall back to FP32 for
-            # older GPUs (e.g. GTX 16xx) where FP16 can produce NaN.
-            fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
-            fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
-            use_fp16 = _HAS_TORCH_CUDA and os.path.exists(fp16_path)
+            cur_models_dir = get_models_dir()
+            # Prefer FP16 on hardware accelerators (CUDA / DirectML / CoreML);
+            # fall back to FP32 on pure CPU where FP16 emulation is slow.
+            fp32_path = os.path.join(cur_models_dir, "inswapper_128.onnx")
+            fp16_path = os.path.join(cur_models_dir, "inswapper_128_fp16.onnx")
+            prefer_fp16 = (
+                _HAS_TORCH_CUDA
+                or _is_cuda_execution_active()
+                or "DmlExecutionProvider" in modules.globals.execution_providers
+                or "CoreMLExecutionProvider" in modules.globals.execution_providers
+            )
+            use_fp16 = prefer_fp16 and os.path.exists(fp16_path)
             if use_fp16:
                 model_path = fp16_path
             elif os.path.exists(fp32_path):
                 model_path = fp32_path
+            elif os.path.exists(fp16_path):
+                model_path = fp16_path
             else:
                 if not pre_check():
                     return None
                 model_path = fp16_path if os.path.exists(fp16_path) else fp32_path
                 if not os.path.exists(model_path):
-                    update_status(f"No inswapper model found in {models_dir}.", NAME)
+                    update_status(f"No inswapper model found in {cur_models_dir}.", NAME)
                     return None
             # On Apple Silicon, rewrite Pad(reflect) → Slice+Concat so
             # CoreML can run the entire model in a single partition on
@@ -336,8 +352,11 @@ def get_face_swapper() -> Any:
                     model_path,
                     providers=providers_config,
                 )
-                # Set up CUDA graph session for faster inference
-                if _HAS_TORCH_CUDA and any(
+                # Set up CUDA graph session for faster inference (does not require PyTorch)
+                if (
+                    _HAS_TORCH_CUDA
+                    or "CUDAExecutionProvider" in FACE_SWAPPER.session.get_providers()
+                ) and any(
                     p == "CUDAExecutionProvider" or
                     (isinstance(p, tuple) and p[0] == "CUDAExecutionProvider")
                     for p in providers_config

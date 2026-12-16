@@ -28,10 +28,8 @@ MODEL_FILE = "GPEN-BFR-256.onnx"
 ENHANCER = None
 THREAD_LOCK = threading.Lock()
 
-abs_dir = os.path.dirname(os.path.abspath(__file__))
-models_dir = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(abs_dir))), "models"
-)
+from modules.paths import get_models_dir
+models_dir = get_models_dir()
 
 
 def _obtain_model():
@@ -45,11 +43,12 @@ def _obtain_model():
     from modules.utilities import conditional_download
 
     try:
-        conditional_download(models_dir, [MODEL_MIRROR_URL])
+        cur_models_dir = get_models_dir()
+        conditional_download(cur_models_dir, [MODEL_MIRROR_URL])
     except Exception as error:
         update_status(f"Mirror download failed: {error}", NAME)
         return None
-    fallback = os.path.join(models_dir, MODEL_FILE)
+    fallback = os.path.join(cur_models_dir, MODEL_FILE)
     return fallback if os.path.exists(fallback) else None
 
 

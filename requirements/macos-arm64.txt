@@ -1,0 +1,2 @@
+-r base.txt
+onnxruntime==1.28.0; sys_platform == 'darwin' and platform_machine == 'arm64'

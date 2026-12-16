@@ -1,6 +1,7 @@
 import glob
 import mimetypes
 import os
+import platform
 import shutil
 import subprocess
 import urllib
@@ -15,19 +16,42 @@ TEMP_FILE = "temp.mp4"
 TEMP_DIRECTORY = "temp"
 
 
+def _win_no_window_kwargs() -> dict:
+    if platform.system() == "Windows":
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return {"creationflags": flag}
+    return {}
+
+
+def _resolve_ffmpeg() -> str:
+    try:
+        from modules.paths import resolve_binary
+        return resolve_binary("ffmpeg") or "ffmpeg"
+    except Exception:
+        return "ffmpeg"
+
+
+def _resolve_ffprobe() -> str:
+    try:
+        from modules.paths import resolve_binary
+        return resolve_binary("ffprobe") or "ffprobe"
+    except Exception:
+        return "ffprobe"
+
+
 def run_ffmpeg(args: List[str]) -> bool:
     """Run ffmpeg with hardware acceleration and optimized settings."""
     commands = [
-        "ffmpeg",
+        _resolve_ffmpeg(),
         "-hide_banner",
-        "-hwaccel", "auto",  # Auto-detect hardware acceleration
-        "-hwaccel_output_format", "auto",  # Use hardware format when possible
-        "-threads", str(modules.globals.execution_threads or 0),  # 0 = auto-detect optimal thread count
+        "-hwaccel", "auto",
+        "-hwaccel_output_format", "auto",
+        "-threads", str(modules.globals.execution_threads or 0),
         "-loglevel", modules.globals.log_level,
     ]
     commands.extend(args)
     try:
-        subprocess.check_output(commands, stderr=subprocess.STDOUT)
+        subprocess.check_output(commands, stderr=subprocess.STDOUT, **_win_no_window_kwargs())
         return True
     except subprocess.CalledProcessError as error:
         output = error.output.decode(errors="ignore").strip()
@@ -40,7 +64,7 @@ def run_ffmpeg(args: List[str]) -> bool:
 
 def detect_fps(target_path: str) -> float:
     command = [
-        "ffprobe",
+        _resolve_ffprobe(),
         "-v",
         "error",
         "-select_streams",
@@ -52,7 +76,9 @@ def detect_fps(target_path: str) -> float:
         target_path,
     ]
     try:
-        output = subprocess.check_output(command, encoding="utf-8").strip().split("/")
+        output = subprocess.check_output(
+            command, encoding="utf-8", **_win_no_window_kwargs()
+        ).strip().split("/")
         numerator, denominator = map(int, output)
         return numerator / denominator
     except (
@@ -62,6 +88,17 @@ def detect_fps(target_path: str) -> float:
         ValueError,
         ZeroDivisionError,
     ):
+        pass
+    try:
+        import cv2
+        cap = cv2.VideoCapture(target_path)
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
+            if 1.0 <= fps <= 240.0:
+                return fps
+        finally:
+            cap.release()
+    except Exception:
         pass
     return 30.0
 
@@ -114,23 +151,19 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
                 "-b:v", "0",
             ]
     elif 'DmlExecutionProvider' in modules.globals.execution_providers:
-        # AMD/Intel GPU encoding (DirectML on Windows)
+        # DirectML 可能是 Intel/AMD/NVIDIA 任意显卡，优先尝试软件 libx264 以确保跨硬件稳定导出；
+        # 若检测到 AMD 硬件编码器可用可后续启用，默认不硬编码 AMD 专属 h264_amf（ISS-002 修复）
         if encoder == 'libx264':
-            # Try AMD AMF encoder
-            encoder = 'h264_amf'
             encoder_options = [
-                "-quality", "quality",  # Quality mode
-                "-rc", "vbr_latency",
-                "-qp_i", str(modules.globals.video_quality),
-                "-qp_p", str(modules.globals.video_quality),
+                "-preset", "medium",
+                "-crf", str(modules.globals.video_quality),
+                "-tune", "film",
             ]
         elif encoder == 'libx265':
-            encoder = 'hevc_amf'
             encoder_options = [
-                "-quality", "quality",
-                "-rc", "vbr_latency",
-                "-qp_i", str(modules.globals.video_quality),
-                "-qp_p", str(modules.globals.video_quality),
+                "-preset", "medium",
+                "-crf", str(modules.globals.video_quality),
+                "-x265-params", "log-level=error",
             ]
     else:
         # CPU encoding with optimized settings
@@ -324,17 +357,31 @@ def resolve_relative_path(path: str) -> str:
 
 
 def get_video_dimensions(target_path: str) -> tuple:
-    """Get video width and height using ffprobe."""
+    """Get video width and height using ffprobe, with OpenCV fallback."""
     command = [
-        "ffprobe", "-v", "error",
+        _resolve_ffprobe(), "-v", "error",
         "-select_streams", "v:0",
         "-show_entries", "stream=width,height",
         "-of", "csv=p=0:s=x",
         target_path,
     ]
-    output = subprocess.check_output(command).decode().strip()
-    width, height = map(int, output.split("x"))
-    return width, height
+    try:
+        output = subprocess.check_output(command, **_win_no_window_kwargs()).decode().strip()
+        width, height = map(int, output.split("x"))
+        if width > 0 and height > 0:
+            return width, height
+    except Exception:
+        pass
+    import cv2
+    cap = cv2.VideoCapture(target_path)
+    try:
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if w > 0 and h > 0:
+            return w, h
+    finally:
+        cap.release()
+    raise RuntimeError(f"无法读取视频分辨率: {target_path}")
 
 
 def estimate_frame_count(target_path: str, fps: float = None) -> int:
@@ -342,14 +389,26 @@ def estimate_frame_count(target_path: str, fps: float = None) -> int:
     if fps is None:
         fps = detect_fps(target_path)
     command = [
-        "ffprobe", "-v", "error",
+        _resolve_ffprobe(), "-v", "error",
         "-show_entries", "format=duration",
         "-of", "csv=p=0",
         target_path,
     ]
     try:
-        output = subprocess.check_output(command).decode().strip()
+        output = subprocess.check_output(command, **_win_no_window_kwargs()).decode().strip()
         duration = float(output)
         return int(duration * fps)
     except Exception:
-        return 0
+        pass
+    try:
+        import cv2
+        cap = cv2.VideoCapture(target_path)
+        try:
+            count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if count > 0:
+                return count
+        finally:
+            cap.release()
+    except Exception:
+        pass
+    return 0
