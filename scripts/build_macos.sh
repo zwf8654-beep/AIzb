@@ -58,6 +58,10 @@ if ! file "$MAIN_BIN" | grep -q "arm64"; then
   exit 1
 fi
 
+# 确认 Info.plist 正确合并且包含摄像头权限描述
+plutil -lint "$APP_PATH/Contents/Info.plist"
+grep -q "NSCameraUsageDescription" "$APP_PATH/Contents/Info.plist"
+
 # Ad-hoc 签名以保证 Apple Silicon macOS 本地可执行校验通过
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH" || true
@@ -81,7 +85,19 @@ chmod +x "$DMG_STAGE/诊断模式启动.command"
 
 DMG_OUT="$ROOT_DIR/dist/AIzb-v1.0.0-macOS-AppleSilicon.dmg"
 rm -f "$DMG_OUT"
-hdiutil create -volname "AI直播 v1.0.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+DMG_OK=0
+for attempt in 1 2 3; do
+  if hdiutil create -volname "AI直播 v1.0.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"; then
+    DMG_OK=1
+    break
+  fi
+  echo "hdiutil 第 $attempt 次生成 DMG 失败，等待 5 秒后重试..."
+  sleep 5
+done
+if [[ "$DMG_OK" -ne 1 ]]; then
+  echo "错误：DMG 镜像生成失败！"
+  exit 1
+fi
 
 # 同步打包 .app zip 方便流水线归档与调试
 APP_ZIP="$ROOT_DIR/dist/AIzb-v1.0.0-macOS-AppleSilicon-app.zip"

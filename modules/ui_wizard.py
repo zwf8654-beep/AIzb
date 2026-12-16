@@ -134,8 +134,7 @@ class StartupWizardDialog(QDialog):
 
         # 2. FFmpeg 组件
         ff = resolve_binary("ffmpeg")
-        fp = resolve_binary("ffprobe")
-        ff_ok = bool(ff and fp)
+        ff_ok = bool(ff)
         self._add_item(
             v,
             "2. 视频编解码引擎 (FFmpeg)",

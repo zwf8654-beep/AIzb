@@ -46,6 +46,14 @@ jobs:
         run: |
           mkdir -p final
           find release-assets -type f \( -name "*.zip" -o -name "*.exe" -o -name "*.dmg" \) -exec cp -v {} final/ \;
+          for f in final/*; do
+            sz=$(stat -c%s "$f")
+            echo "$f: $sz bytes"
+            if [ "$sz" -ge 2147483648 ]; then
+              echo "ERROR: $f exceeds GitHub Releases 2GiB limit ($sz >= 2147483648)"
+              exit 1
+            fi
+          done
           (cd final && sha256sum * > SHA256SUMS.txt)
           ls -lh final/
           cat final/SHA256SUMS.txt
@@ -82,7 +90,7 @@ jobs:
             ### 下载版本选择指南
             - **Windows NVIDIA 独立显卡用户（RTX 20/30/40/50 等）**：下载 `AIzb-v1.0.0-Windows-NVIDIA-CUDA-Setup.exe`（标准安装包）或 `AIzb-v1.0.0-Windows-NVIDIA-CUDA-Portable.zip`（绿色免安装）。
             - **Windows AMD / Intel 核显或通用电脑**：下载 `AIzb-v1.0.0-Windows-DirectML-Setup.exe` 或 `AIzb-v1.0.0-Windows-DirectML-Portable.zip`。
-            - **macOS Apple Silicon (M1/M2/M3/M4/M5)**：下载 `AIzb-v1.0.0-macOS-AppleSilicon.dmg`（因缺少物理 Mac 实机测试及 Apple 开发者公证，当前版本标记为预发布测试版，详见 `macOS_使用指南.md`）。
+            - **macOS Apple Silicon (M1/M2/M3/M4/M5)**：下载 `AIzb-v1.0.0-macOS-AppleSilicon.dmg`（或备用归档 `AIzb-v1.0.0-macOS-AppleSilicon-app.zip`；因缺少物理 Mac 实机测试及 Apple 开发者公证，当前版本标记为预发布测试版，详见 `macOS_使用指南.md`）。
 
             ### 校验与使用说明
             - 所有产物校验值见附件 `SHA256SUMS.txt`。

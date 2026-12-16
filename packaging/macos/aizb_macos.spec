@@ -2,10 +2,13 @@
 """PyInstaller spec for AI直播 (macOS Apple Silicon ARM64)."""
 
 import os
+import plistlib
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT_DIR = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 BIN_STAGE = os.environ.get("AIZB_BIN_STAGE", "")
+with open(os.path.join(SPECPATH, "Info.plist"), "rb") as _plist_fp:
+    INFO_PLIST_DICT = plistlib.load(_plist_fp)
 
 datas = [
     (os.path.join(ROOT_DIR, "locales"), "locales"),
@@ -105,5 +108,5 @@ app = BUNDLE(
     name="AI直播.app",
     icon=os.path.join(ROOT_DIR, "assets", "icons", "aizb.icns"),
     bundle_identifier="com.aizb.desktop",
-    info_plist=os.path.join(SPECPATH, "Info.plist"),
+    info_plist=INFO_PLIST_DICT,
 )

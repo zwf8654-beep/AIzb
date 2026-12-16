@@ -23,17 +23,42 @@ $BuildRoot = Join-Path $Root "build"
 New-Item -ItemType Directory -Force -Path $DistRoot | Out-Null
 
 function Resolve-FFmpegPair {
-    $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
-    $fp = Get-Command ffprobe -ErrorAction SilentlyContinue
-    if (-not $ff) {
-        $found = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "C:\ffmpeg", "C:\ProgramData\chocolatey" -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found) { $ff = @{ Source = $found.FullName } }
+    function Find-RealBinary([string]$ExeName) {
+        $minBytes = 5MB
+        $cmd = Get-Command $ExeName -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) {
+            $item = Get-Item $cmd.Source -ErrorAction SilentlyContinue
+            if ($item -and $item.Length -gt $minBytes -and $item.FullName -notmatch '\\chocolatey\\bin\\') {
+                return $item.FullName
+            }
+        }
+        $searchRoots = @()
+        $searchRoots += Get-ChildItem "C:\ProgramData\chocolatey\lib\ffmpeg*\tools" -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+        if (Test-Path "C:\ffmpeg") { $searchRoots += "C:\ffmpeg" }
+        $winget = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+        if (Test-Path $winget) { $searchRoots += $winget }
+        foreach ($r in $searchRoots) {
+            $found = Get-ChildItem -Path $r -Filter $ExeName -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -gt $minBytes -and $_.FullName -notmatch '\\chocolatey\\bin\\' } |
+                Sort-Object Length -Descending |
+                Select-Object -First 1
+            if ($found) { return $found.FullName }
+        }
+        return $null
     }
-    if (-not $fp -and $ff) {
-        $cand = Join-Path (Split-Path $ff.Source) "ffprobe.exe"
-        if (Test-Path $cand) { $fp = @{ Source = $cand } }
+
+    $ffPath = Find-RealBinary "ffmpeg.exe"
+    $fpPath = $null
+    if ($ffPath) {
+        $sibling = Join-Path (Split-Path $ffPath) "ffprobe.exe"
+        if ((Test-Path $sibling) -and (Get-Item $sibling).Length -gt 5MB) {
+            $fpPath = $sibling
+        }
     }
-    return @{ ffmpeg = ($ff.Source); ffprobe = ($fp.Source) }
+    if (-not $fpPath) {
+        $fpPath = Find-RealBinary "ffprobe.exe"
+    }
+    return @{ ffmpeg = $ffPath; ffprobe = $fpPath }
 }
 
 function Build-OneVariant([string]$VarKey) {
@@ -59,27 +84,33 @@ function Build-OneVariant([string]$VarKey) {
 
     $ffPair = Resolve-FFmpegPair
     if ($ffPair.ffmpeg -and (Test-Path $ffPair.ffmpeg)) {
-        Copy-Item $ffPair.ffmpeg (Join-Path $stageDir "ffmpeg.exe") -Force
+        $stagedFf = Join-Path $stageDir "ffmpeg.exe"
+        Copy-Item $ffPair.ffmpeg $stagedFf -Force
+        if ((Get-Item $stagedFf).Length -le 5MB) {
+            throw "暂存的 ffmpeg.exe 体积异常（疑似 shim 占位文件）: $($ffPair.ffmpeg)"
+        }
         Write-Host "已内置 ffmpeg.exe: $($ffPair.ffmpeg)"
     } else {
-        Write-Warning "未检测到 ffmpeg.exe，安装包将依赖系统 PATH 中的 FFmpeg。"
+        Write-Warning "未检测到有效 ffmpeg.exe，安装包将依赖系统 PATH 中的 FFmpeg。"
     }
-    if ($ffPair.ffprobe -and (Test-Path $ffPair.ffprobe)) {
+    if (-not $isCuda -and $ffPair.ffprobe -and (Test-Path $ffPair.ffprobe)) {
         Copy-Item $ffPair.ffprobe (Join-Path $stageDir "ffprobe.exe") -Force
         Write-Host "已内置 ffprobe.exe: $($ffPair.ffprobe)"
     }
 
     if ($isCuda) {
-        # 仅收集运行所需的 NVIDIA CUDA 12 / cuDNN 9 DLL，控制包体大小
+        # 仅收集运行所需的 NVIDIA CUDA 12 / cuDNN 9 DLL，排除未使用的高冗余 alt DLL，控制包体低于 GitHub 2GiB 限制
         $sitePackages = & $py -c "import sys, os; print(os.path.join(sys.prefix, 'Lib', 'site-packages'))"
         $nvidiaDir = Join-Path $sitePackages "nvidia"
         $wantedPkgs = @("cuda_runtime", "cublas", "cudnn", "cufft", "cuda_nvrtc")
         foreach ($pkg in $wantedPkgs) {
             $binDir = Join-Path $nvidiaDir "$pkg\bin"
             if (Test-Path $binDir) {
-                Get-ChildItem $binDir -Filter "*.dll" | ForEach-Object {
-                    Copy-Item $_.FullName (Join-Path $stageDir $_.Name) -Force
-                }
+                Get-ChildItem $binDir -Filter "*.dll" |
+                    Where-Object { $_.Name -ne "nvrtc64_120_0.alt.dll" } |
+                    ForEach-Object {
+                        Copy-Item $_.FullName (Join-Path $stageDir $_.Name) -Force
+                    }
             }
         }
         $dllCount = (Get-ChildItem $stageDir -Filter "*.dll").Count
@@ -169,10 +200,14 @@ if ($Variant -eq "all") {
     Build-OneVariant $Variant
 }
 
-# 生成 SHA256SUMS.txt
+# 生成 SHA256SUMS.txt 并校验所有产物均低于 GitHub Releases 单文件 2GiB 上限
 $sumsPath = Join-Path $DistRoot "SHA256SUMS-Windows.txt"
 $lines = @()
+$maxGitHubAssetBytes = [int64]2147483648
 Get-ChildItem $DistRoot -File | Where-Object { $_.Extension -in @(".zip", ".exe") } | Sort-Object Name | ForEach-Object {
+    if ($_.Length -ge $maxGitHubAssetBytes) {
+        throw "产物超过 GitHub Releases 单文件 2GiB 限制 ($($_.Length) bytes): $($_.Name)"
+    }
     $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
     $lines += "$hash  $($_.Name)  ($([math]::Round($_.Length / 1MB, 2)) MB)"
 }

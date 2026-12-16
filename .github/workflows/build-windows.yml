@@ -44,7 +44,10 @@ jobs:
         shell: pwsh
         run: |
           choco install ffmpeg innosetup -y --no-progress
-          refreshenv
+          if ($env:ChocolateyInstall -and (Test-Path "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1")) {
+            Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
+            Update-SessionEnvironment
+          }
 
       - name: Install build dependencies (${{ matrix.label }})
         shell: pwsh
